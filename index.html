@@ -220,8 +220,8 @@ const underMat = new THREE.ShaderMaterial({
     uniform sampler2D uSim;
     uniform float uTexel, uTime, uAspect, uYaw, uPitch, uFog, uDepth;
     ${common}
-    const float H = 1.5;                       // 池水总深
-    const vec3 ABS = vec3(.42, .10, .17);      // 清水：红光先被吸掉，剩下青绿
+    const float H = 2.3;                       // 池水总深
+    const vec3 ABS = vec3(.30, .075, .12);      // 清水：红光先被吸掉，剩下青绿
     const vec3 FOGG = vec3(.30, .62, .58);
 
     vec3 fogAt(float y){ return mix(vec3(.07, .30, .30), vec3(.42, .82, .78), smoothstep(-.4, .9, y)); }
@@ -236,7 +236,7 @@ const underMat = new THREE.ShaderMaterial({
       float c1 = clamp(-la * 1.8, 0., 2.5), c2 = clamp(-lb * 1.8, 0., 2.5);
       float caus = clamp(.55 + .7 * c1 + .5 * c2 + .9 * c1 * c2, 0., 3.);
       vec3 b = bottom(hp * .55) * vec3(1.05, 1., .92) * caus * 1.15;
-      vec3 Tr = exp(-ABS * (t * .8 + H * .35));
+      vec3 Tr = exp(-ABS * (t * .7 + H * .2));
       vec3 Tf = exp(-ABS * t);
       return b * Tr + fogAt(d.y) * (1. - Tf);
     }
@@ -259,20 +259,25 @@ const underMat = new THREE.ShaderMaterial({
         vec2 sp2 = cam.xz + d.xz * ts;
         // 水面法线：模拟的涟漪 + 背景波，从下面看上去
         float S = max(uAspect, 1.);
-        vec2 su = (sp2 - cam.xz) / S + .5;
+        vec2 su = (sp2 - cam.xz) / (S * 3.) + .5;
         float h  = texture2D(uSim, su).r;
         float hR = texture2D(uSim, su + vec2(uTexel, 0.)).r, hL = texture2D(uSim, su - vec2(uTexel, 0.)).r;
         float hU = texture2D(uSim, su + vec2(0., uTexel)).r, hD = texture2D(uSim, su - vec2(0., uTexel)).r;
         vec2 ga; float la; ambient(sp2, uTime, ga, la);
-        vec2 g = vec2(hR - hL, hU - hD) * 5. + ga * 1.6;
+        vec2 g = vec2(hR - hL, hU - hD) * 13. + ga * 1.6;
         vec3 n = normalize(vec3(-g.x, 1., -g.y));
         float cosi = clamp(dot(d, n), 0., 1.);
         float sint = 1.33 * sqrt(max(0., 1. - cosi * cosi));
         // 斯涅尔窗：窗内透出明亮的天，窗外是全反射的银镜
         float win = 1. - smoothstep(.9, 1., sint);
-        vec3 skyc = mix(vec3(.40, .68, .92), vec3(.85, .88, .78), pow(max(dot(refract(d, -n, 1.33), vec3(.3, .9, .3)), 0.), 8.));
-        skyc *= .8 + .25 * pow(clamp(.5 + la * .12, 0., 1.), 2.);
-        vec3 rd = reflect(d, n); rd.y = min(rd.y, -.03);
+        vec3 r2 = refract(d, -n, 1.33);
+        if(dot(r2, r2) < .01) r2 = vec3(0., 1., 0.);
+        vec2 q2 = r2.xz / (r2.y + .35) * .9 + vec2(uTime * .004, 0.);
+        vec3 skyc = mix(vec3(.45, .72, .95), vec3(.25, .50, .85), smoothstep(0., 1.2, length(r2.xz)));
+        skyc = mix(skyc, vec3(1.), smoothstep(.5, .8, fbm(q2 * 1.4 + vec2(uTime * .01, 0.))) * .6);
+        float tc = smoothstep(.5, .62, fbm(q2 * 2.4 + 9.) + length(r2.xz) * .6 - .42);   // 窗边的树冠
+        skyc = mix(skyc, mix(vec3(.03, .10, .04), vec3(.16, .34, .10), fbm(q2 * 9.)) * 1.6, tc);
+        skyc *= 1.05;        vec3 rd = reflect(d, n); rd.y = min(rd.y, -.03);
         vec3 mir = floorCol(vec3(sp2.x, H, sp2.y), normalize(rd)) * 1.1 + vec3(.04, .1, .1);
         vec3 surf = mix(mir, skyc, win);
         vec3 Tr = exp(-ABS * min(ts, 6.) * .7);
@@ -311,21 +316,22 @@ function toSim(clientX, clientY){
 function addDrop(x, y, s, r){ queue.push([x, y, s, r]); }
 
 let down = false, last = null;
-const D0 = .16, DMAX = 1.25;             // D0：穿过水面的深度；DMAX：最深（离池底 .25）
+const D0 = .16, DMAX = 2.0;             // D0：穿过水面的深度；DMAX：最深（离池底 .25）
 let depth = 0, depthTarget = 0, yaw = 0, pitchOff = 0, looking = false, moved = 0;
 const view = { yaw: 0, pitch: 0 };
+let pitchBase = -1.1;
 const hint = document.getElementById('hint');
 let hintTimer;
 function setHint(s){ hint.textContent = s; hint.style.opacity = 1; clearTimeout(hintTimer); hintTimer = setTimeout(() => hint.style.opacity = 0, 5000); }
 setTimeout(() => hint.style.opacity = 0, 7000);
 addEventListener('dblclick', () => {
-  depthTarget = depthTarget > .05 ? 0 : .7;
+  depthTarget = depthTarget > .05 ? 0 : 1.1;
   setHint(depthTarget ? '拖动环顾 · 滚轮调深浅 · 双击浮上去' : '双击下潜 · 滚轮也行');
 });
 addEventListener('wheel', e => {
   e.preventDefault();
   const before = depthTarget;
-  depthTarget = Math.max(0, Math.min(DMAX, depthTarget + e.deltaY * .0007));
+  depthTarget = Math.max(0, Math.min(DMAX, depthTarget + e.deltaY * .001));
   if(before < .05 && depthTarget >= .05) setHint('拖动环顾 · 滚轮调深浅 · 双击浮上去');
 }, { passive: false });
 addEventListener('pointerdown', e => {
@@ -350,9 +356,9 @@ function addSurfaceDrop(cx, cy){
   [x, z] = [x * cyw + z * syw, -x * syw + z * cyw];
   if(y < .08) return;                              // 朝下或贴着水平看，打不到水面
   const ts = depth / y;
-  const u = x * ts / S + .5, v = z * ts / S + .5;
+  const u = x * ts / (S * 3) + .5, v = z * ts / (S * 3) + .5;
   if(u < .03 || u > .97 || v < .03 || v > .97) return;
-  addDrop(u, v, .6, .03);
+  addDrop(u, v, .7, .05);
 }
 addEventListener('pointermove', e => {
   if(looking){
@@ -404,9 +410,16 @@ function frame(){
   renderer.setRenderTarget(null);
   const now = performance.now(), dt = Math.min((now - (frame.t || now)) / 1000, .1); frame.t = now;
   const delta = depthTarget - depth;
-  depth += Math.sign(delta) * Math.min(Math.abs(delta) * 1.6, .16) * dt;
+  const prev = depth;
+  depth += Math.sign(delta) * Math.min(Math.abs(delta) * 1.6, .2) * dt;
   if(Math.abs(depthTarget - depth) < 1e-4) depth = depthTarget;
   const time = clock.getElapsedTime();
+  const vel = (depth - prev) / Math.max(dt, 1e-3);
+  if(depth < D0) pitchBase = -1.1;
+  else {
+    const goal = vel > .02 ? -1.1 : vel < -.02 ? .9 : -.15;
+    pitchBase += (goal - pitchBase) * (1 - Math.exp(-dt * (Math.abs(vel) > .02 ? 2.5 : .5)));
+  }
   if(depth < D0){
     quad.material = dispMat;
     dispMat.uniforms.uSim.value = rtA.texture;
@@ -418,15 +431,28 @@ function frame(){
     const u = underMat.uniforms;
     u.uSim.value = rtA.texture;
     u.uTime.value = time; u.uYaw.value = yaw; u.uDepth.value = depth;
-    u.uPitch.value = Math.max(-1.45, Math.min(1.5, -1.1 * (1 - ek) - .12 * ek + pitchOff * ek));
+    u.uPitch.value = Math.max(-1.45, Math.min(1.5, pitchBase + pitchOff));
     view.yaw = yaw; view.pitch = u.uPitch.value;
     u.uFog.value = 1 - k;
   }  renderer.render(scene, cam);
+}
+// 调试：?depth=1.1&pitch=0.8&click=400,300 直接进入指定状态（不影响正常使用）
+{
+  const q = new URLSearchParams(location.search);
+  if(q.has('depth')){ depth = depthTarget = +q.get('depth'); pitchBase = -.15; }
+  if(q.has('pitch')) pitchOff = +q.get('pitch') + .15;
+  if(q.has('yaw')) yaw = +q.get('yaw');
+  if(q.has('click')){ const [cx, cy] = q.get('click').split(',').map(Number); setTimeout(() => addSurfaceDrop(cx, cy), 800); }
 }
 frame();
 </script>
 </body>
 </html>
+
+
+
+
+
 
 
 
