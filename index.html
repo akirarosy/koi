@@ -14,7 +14,7 @@
 </script>
 </head>
 <body>
-<div id="hint">点一下，或者拖过水面</div>
+<div id="hint">点一下、拖一拖荡涟漪 · 双击下潜</div>
 <script type="module">
 import * as THREE from 'three';
 
@@ -72,21 +72,8 @@ const simMat = new THREE.ShaderMaterial({
     }`
 });
 
-/* ---------- 水面显示 ---------- */
-const dispMat = new THREE.ShaderMaterial({
-  uniforms: {
-    uSim: { value: null }, uTexel: { value: 1 / N },
-    uTime: { value: 0 }, uAspect: { value: 1 }
-  },
-  vertexShader: vert,
-  fragmentShader: `
-    precision highp float;
-    varying vec2 vUv;
-    uniform sampler2D uSim; uniform float uTexel, uTime, uAspect;
-    const float CAMH  = 0.8;    // 镜头离水面的高度（越低，边缘越斜、反光越多）
-    const float SLOPE = 5.0;    // 模拟高度差 -> 法线倾斜
-    const float LAPK  = 90.0;   // 模拟高度曲率 -> 焦散强度
-
+/* ---------- 共用的 GLSL：噪声、背景波、池底 ---------- */
+const common = `
     float hash(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
     vec2 hash2(vec2 p){ return vec2(hash(p), hash(p + 17.7)); }
     float vnoise(vec2 p){
@@ -137,6 +124,24 @@ const dispMat = new THREE.ShaderMaterial({
       vec3 stone = sc * lit * (.8 + .4 * vnoise(p * 40.));
       return mix(mud, stone, inside * keep);
     }
+`;
+
+/* ---------- 水面显示 ---------- */
+const dispMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uSim: { value: null }, uTexel: { value: 1 / N },
+    uTime: { value: 0 }, uAspect: { value: 1 }, uDive: { value: 0 }
+  },
+  vertexShader: vert,
+  fragmentShader: `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D uSim; uniform float uTexel, uTime, uAspect, uDive;
+    const float CAMH  = 0.8;    // 镜头离水面的高度（越低，边缘越斜、反光越多）
+    const float SLOPE = 5.0;    // 模拟高度差 -> 法线倾斜
+    const float LAPK  = 90.0;   // 模拟高度曲率 -> 焦散强度
+
+    ${common}
     // 被水面反射的天：天光 + 云 + 树冠
     vec3 sky(vec3 r){
       vec2 q = r.xy / (r.z + .35) * .9 + vec2(uTime * .004, 0.);
@@ -149,7 +154,8 @@ const dispMat = new THREE.ShaderMaterial({
     }
 
     void main(){
-      vec2 p = (vUv - .5) * vec2(uAspect, 1.);
+      float e1 = smoothstep(0., 1., uDive);
+      vec2 p = (vUv - .5) * vec2(uAspect, 1.) * mix(1., .5, e1);
       float S = max(uAspect, 1.);
       vec2 su = p / S + .5;
       float tx = uTexel;
@@ -195,10 +201,74 @@ const dispMat = new THREE.ShaderMaterial({
 
       col *= 1. - .35 * dot(p, p) * .8;              // 暗角
       col = pow(clamp(col, 0., 1.), vec3(1. / 2.2));
+      col = mix(col, vec3(.30, .40, .25), smoothstep(.15, 1., uDive));
       gl_FragColor = vec4(col, 1.);
     }`
 });
 
+/* ---------- 水下：平视池底 ---------- */
+const underMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 }, uAspect: { value: 1 }, uYaw: { value: 0 }, uPitch: { value: 0 }, uFog: { value: 1 } },
+  vertexShader: vert,
+  fragmentShader: `
+    precision highp float;
+    varying vec2 vUv;
+    uniform float uTime, uAspect, uYaw, uPitch, uFog;
+    ${common}
+    void main(){
+      vec2 s = (vUv - .5) * vec2(uAspect, 1.);
+      vec3 d = normalize(vec3(s * 1.1, 1.));
+      float cp = cos(uPitch), sp = sin(uPitch);
+      d = vec3(d.x, d.y * cp + d.z * sp, -d.y * sp + d.z * cp);
+      float cy = cos(uYaw), sy = sin(uYaw);
+      d = vec3(d.x * cy + d.z * sy, d.y, -d.x * sy + d.z * cy);
+
+      const float H = .9;          // 水深
+      const float CAMY = .45;      // 镜头离池底
+      vec3 cam = vec3(0., CAMY, uTime * .04);
+      vec3 absorb = vec3(.8, .55, .9);
+      vec3 fogC = mix(vec3(.05, .075, .04), vec3(.20, .28, .14), smoothstep(-.3, .8, d.y));
+      vec3 col;
+      if(d.y < -.001){
+        float t = CAMY / -d.y;
+        vec2 hp = cam.xz + d.xz * t;
+        vec2 ga; float la; ambient(hp * 1.3, uTime, ga, la);
+        float caus = clamp(1. - la * .35, .2, 2.4); caus = mix(1., caus * caus, .5);
+        float irr = max(.15, .6 + .6 * (caus - 1.));
+        vec3 b = bottom(hp) * vec3(1., .97, .88) * irr;
+        vec3 Tr = exp(-absorb * t * 1.7);
+        col = b * Tr + fogC * (1. - Tr);
+      } else {
+        float t = (H - CAMY) / max(d.y, .001);
+        vec2 sp2 = cam.xz + d.xz * t;
+        vec2 ga; float la; ambient(sp2 * 1.5, uTime, ga, la);
+        float sh = pow(clamp(.5 + la * .22, 0., 1.), 3.);
+        vec3 surf = vec3(.40, .55, .42) * (.25 + .9 * sh);
+        vec3 Tr = exp(-absorb * min(t, 8.) * 1.7);
+        col = surf * Tr + fogC * (1. - Tr);
+      }
+      // 斜插下来的光柱
+      float ang = atan(d.x, d.z);
+      float shaft = smoothstep(.45, .9, vnoise(vec2(ang * 5. + uTime * .05, uTime * .03 + d.y * 1.5)));
+      col += vec3(.5, .6, .33) * shaft * .10 * smoothstep(-.1, .5, d.y);
+      // 悬浮颗粒：三层，近的大、远的小
+      float parts = 0.;
+      for(int l = 0; l < 3; l++){
+        float fl = float(l);
+        vec2 q = vec2(ang, asin(clamp(d.y, -1., 1.))) * (10. + 9. * fl);
+        q += vec2(uTime * .15 * (1. + fl), -uTime * .25);
+        vec2 i = floor(q), f = fract(q);
+        float on = step(.62, hash(i + 9.1 + fl));
+        float dist = length(f - hash2(i + fl * 3.3));
+        parts += on * smoothstep(.16 - .04 * fl, 0., dist) * (.5 + .5 * sin(uTime * 1.5 + hash(i) * 6.28)) * (.9 - .2 * fl);
+      }
+      col += vec3(.7, .8, .55) * parts * .35;
+
+      col *= 1. - .5 * dot(s, s);
+      col = pow(clamp(col, 0., 1.), vec3(1. / 2.2));
+      gl_FragColor = vec4(mix(col, vec3(.30, .40, .25), uFog), 1.);
+    }`
+});
 /* ---------- 交互 ---------- */
 const queue = [];
 const pending = [];
@@ -210,14 +280,29 @@ function toSim(clientX, clientY){
 function addDrop(x, y, s, r){ queue.push([x, y, s, r]); }
 
 let down = false, last = null;
+let dive = 0, diveTarget = 0, yaw = 0, pitchOff = 0, looking = false;
+const hint = document.getElementById('hint');
+let hintTimer;
+function setHint(s){ hint.textContent = s; hint.style.opacity = 1; clearTimeout(hintTimer); hintTimer = setTimeout(() => hint.style.opacity = 0, 4500); }
+setTimeout(() => hint.style.opacity = 0, 6000);
+addEventListener('dblclick', () => {
+  diveTarget = diveTarget ? 0 : 1;
+  setHint(diveTarget ? '拖动环顾 · 双击浮上去' : '双击再次下潜');
+});
 addEventListener('pointerdown', e => {
+  if(dive > .02){ looking = true; last = [e.clientX, e.clientY]; return; }
   down = true; last = [e.clientX, e.clientY];
   const [x, y] = toSim(e.clientX, e.clientY);
   addDrop(x, y, .6, .03);
-  document.getElementById('hint').style.opacity = 0;
 });
-addEventListener('pointerup', () => { down = false; });
+addEventListener('pointerup', () => { down = false; looking = false; });
 addEventListener('pointermove', e => {
+  if(looking){
+    yaw -= (e.clientX - last[0]) * .004;
+    pitchOff = Math.max(-.6, Math.min(1.1, pitchOff - (e.clientY - last[1]) * .004));
+    last = [e.clientX, e.clientY];
+    return;
+  }
   if(!down) return;
   const dx = e.clientX - last[0], dy = e.clientY - last[1];
   if(dx * dx + dy * dy < 36) return;
@@ -238,7 +323,7 @@ rain();
 /* ---------- 循环 ---------- */
 function resize(){
   renderer.setSize(innerWidth, innerHeight);
-  dispMat.uniforms.uAspect.value = innerWidth / innerHeight;
+  dispMat.uniforms.uAspect.value = underMat.uniforms.uAspect.value = innerWidth / innerHeight;
 }
 addEventListener('resize', resize); resize();
 
@@ -258,15 +343,33 @@ function frame(){
     [rtA, rtB] = [rtB, rtA];
   }
   renderer.setRenderTarget(null);
-  quad.material = dispMat;
-  dispMat.uniforms.uSim.value = rtA.texture;
-  dispMat.uniforms.uTime.value = clock.getElapsedTime();
+  const now = performance.now(), dt = Math.min((now - (frame.t || now)) / 1000, .1); frame.t = now;
+  const dir = Math.sign(diveTarget - dive);
+  dive = Math.max(0, Math.min(1, dive + dir * dt / 3.2));
+  if(Math.abs(diveTarget - dive) < 1e-4) dive = diveTarget;
+  const time = clock.getElapsedTime();
+  if(dive <= .5){
+    quad.material = dispMat;
+    dispMat.uniforms.uSim.value = rtA.texture;
+    dispMat.uniforms.uTime.value = time;
+    dispMat.uniforms.uDive.value = dive / .5;
+  } else {
+    const k = (dive - .5) / .5, ek = k * k * (3 - 2 * k);
+    quad.material = underMat;
+    const u = underMat.uniforms;
+    u.uTime.value = time; u.uYaw.value = yaw;
+    u.uPitch.value = -1.15 * (1 - ek) + pitchOff * ek + .05 * ek;
+    u.uFog.value = 1 - Math.min(1, k * 1.6);
+  }
   renderer.render(scene, cam);
 }
 frame();
 </script>
 </body>
 </html>
+
+
+
 
 
 
