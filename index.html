@@ -312,7 +312,8 @@ function addDrop(x, y, s, r){ queue.push([x, y, s, r]); }
 
 let down = false, last = null;
 const D0 = .16, DMAX = 1.25;             // D0：穿过水面的深度；DMAX：最深（离池底 .25）
-let depth = 0, depthTarget = 0, yaw = 0, pitchOff = 0, looking = false;
+let depth = 0, depthTarget = 0, yaw = 0, pitchOff = 0, looking = false, moved = 0;
+const view = { yaw: 0, pitch: 0 };
 const hint = document.getElementById('hint');
 let hintTimer;
 function setHint(s){ hint.textContent = s; hint.style.opacity = 1; clearTimeout(hintTimer); hintTimer = setTimeout(() => hint.style.opacity = 0, 5000); }
@@ -328,14 +329,34 @@ addEventListener('wheel', e => {
   if(before < .05 && depthTarget >= .05) setHint('拖动环顾 · 滚轮调深浅 · 双击浮上去');
 }, { passive: false });
 addEventListener('pointerdown', e => {
-  if(depth > .05){ looking = true; last = [e.clientX, e.clientY]; return; }
+  if(depth > .05){ looking = true; moved = 0; last = [e.clientX, e.clientY]; return; }
   down = true; last = [e.clientX, e.clientY];
   const [x, y] = toSim(e.clientX, e.clientY);
   addDrop(x, y, .6, .03);
 });
-addEventListener('pointerup', () => { down = false; looking = false; });
+addEventListener('pointerup', e => {
+  if(looking && moved < 6 && depth >= D0) addSurfaceDrop(e.clientX, e.clientY);   // 水下点一下：水面荡开涟漪
+  down = false; looking = false;
+});
+// 水下点击：沿视线射到水面，换算成模拟纹理坐标（和 underMat 里的光线保持一致）
+function addSurfaceDrop(cx, cy){
+  const asp = innerWidth / innerHeight, S = Math.max(asp, 1);
+  const sx = (cx / innerWidth - .5) * asp, sy = .5 - cy / innerHeight;
+  let x = sx * 1.1, y = sy * 1.1, z = 1;
+  const l = Math.hypot(x, y, z); x /= l; y /= l; z /= l;
+  const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+  [y, z] = [y * cp + z * sp, -y * sp + z * cp];
+  const cyw = Math.cos(view.yaw), syw = Math.sin(view.yaw);
+  [x, z] = [x * cyw + z * syw, -x * syw + z * cyw];
+  if(y < .08) return;                              // 朝下或贴着水平看，打不到水面
+  const ts = depth / y;
+  const u = x * ts / S + .5, v = z * ts / S + .5;
+  if(u < .03 || u > .97 || v < .03 || v > .97) return;
+  addDrop(u, v, .6, .03);
+}
 addEventListener('pointermove', e => {
   if(looking){
+    moved += Math.abs(e.clientX - last[0]) + Math.abs(e.clientY - last[1]);
     yaw -= (e.clientX - last[0]) * .004;
     pitchOff = Math.max(-1.2, Math.min(1.5, pitchOff - (e.clientY - last[1]) * .004));
     last = [e.clientX, e.clientY];
@@ -398,6 +419,7 @@ function frame(){
     u.uSim.value = rtA.texture;
     u.uTime.value = time; u.uYaw.value = yaw; u.uDepth.value = depth;
     u.uPitch.value = Math.max(-1.45, Math.min(1.5, -1.1 * (1 - ek) - .12 * ek + pitchOff * ek));
+    view.yaw = yaw; view.pitch = u.uPitch.value;
     u.uFog.value = 1 - k;
   }  renderer.render(scene, cam);
 }
@@ -405,6 +427,7 @@ frame();
 </script>
 </body>
 </html>
+
 
 
 
