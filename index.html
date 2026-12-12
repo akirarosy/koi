@@ -206,7 +206,7 @@ const dispMat = new THREE.ShaderMaterial({
     }`
 });
 
-/* ---------- 水下：晴天泳池般的水，随深度连续变化 ---------- */
+/* ---------- 水下：一个有石壁、木桩、水草的池子，随深度连续变化 ---------- */
 const underMat = new THREE.ShaderMaterial({
   uniforms: {
     uSim: { value: null }, uTexel: { value: 1 / N },
@@ -221,24 +221,151 @@ const underMat = new THREE.ShaderMaterial({
     uniform float uTexel, uTime, uAspect, uYaw, uPitch, uFog, uDepth;
     ${common}
     const float H = 2.3;                       // 池水总深
-    const vec3 ABS = vec3(.30, .075, .12);      // 清水：红光先被吸掉，剩下青绿
+    const float XW = 2.6, ZW = 2.4;            // 池子半宽（盒子形，镜头在中间）
+    const vec3 ABS = vec3(.30, .075, .12);     // 清水：红光先被吸掉，越深越蓝
     const vec3 FOGG = vec3(.30, .62, .58);
 
-    vec3 fogAt(float y){ return mix(vec3(.07, .30, .30), vec3(.42, .82, .78), smoothstep(-.4, .9, y)); }
+    vec3 fogAt(float y){
+      return mix(vec3(.07, .30, .30), vec3(.42, .82, .78), smoothstep(-.4, .9, y)) * exp(-ABS * uDepth * .9);
+    }
+    vec3 applyFog(vec3 col, float t, float dy){
+      return col * exp(-ABS * t * .7) + fogAt(dy) * (1. - exp(-ABS * t));
+    }
+    vec3 lightAt(float y){ return exp(-ABS * (H - y) * .9); }   // 阳光到这个高度被吸收了多少
 
-    // 从 o 出发朝下的光线打到池底：焦散网 + 吸收
-    vec3 floorCol(vec3 o, vec3 d){
-      float t = o.y / -d.y;
-      vec2 hp = o.xz + d.xz * t;
+    // 焦散网：两层背景波的曲率相乘
+    float causAt(vec2 q){
       vec2 ga, gb; float la, lb;
-      ambient(hp * 1.2, uTime * 1.1, ga, la);
-      ambient(hp * 2.1 + 3., uTime * .9, gb, lb);
+      ambient(q * 1.2, uTime * 1.1, ga, la);
+      ambient(q * 2.1 + 3., uTime * .9, gb, lb);
       float c1 = clamp(-la * 1.8, 0., 2.5), c2 = clamp(-lb * 1.8, 0., 2.5);
-      float caus = clamp(.55 + .7 * c1 + .5 * c2 + .9 * c1 * c2, 0., 3.);
-      vec3 b = bottom(hp * .55) * vec3(1.05, 1., .92) * caus * 1.15;
-      vec3 Tr = exp(-ABS * (t * .7 + H * .2));
-      vec3 Tf = exp(-ABS * t);
-      return b * Tr + fogAt(d.y) * (1. - Tf);
+      return clamp(.55 + .7 * c1 + .5 * c2 + .9 * c1 * c2, 0., 3.);
+    }
+
+    // 石壁：错缝的石块 + 青苔 + 水渍
+    vec3 wallAlb(vec2 w, float id){
+      float row = floor(w.y / .34);
+      float off = hash(vec2(row, id + 1.)) * 3.;
+      vec2 b = vec2(w.x / .8 + off, w.y / .34);
+      vec2 bi = floor(b), bf = fract(b);
+      float edge = smoothstep(0., .07, bf.x) * smoothstep(1., .93, bf.x) * smoothstep(0., .12, bf.y) * smoothstep(1., .88, bf.y);
+      float r = hash(bi + id * 7.);
+      vec3 st = mix(vec3(.30, .28, .24), vec3(.46, .44, .38), r);
+      st = mix(st, vec3(.22, .27, .22), step(.7, fract(r * 5.3)) * .8);
+      st *= .75 + .5 * vnoise(w * 9. + id);
+      float moss = smoothstep(.35, .75, fbm(w * vec2(2.5, 1.6) + id * 3.1) + (1. - w.y / H) * .35);
+      st = mix(st, vec3(.12, .30, .08) * (.7 + .6 * vnoise(w * 30.)), moss * .65);
+      st *= .8 + .35 * vnoise(vec2(w.x * 18., w.y * .7 + id));
+      return st * (.35 + .65 * edge);
+    }
+
+    // 水草：高而细的芦苇茎 + 矮而宽的水草丛，会轻轻摇
+    vec4 plantsAt(vec2 w, float layer, float id){
+      float key = layer * 13. + id * 5.;
+      float cw = .2;
+      float cell = floor(w.x / cw);
+      float xc = (cell + .15 + .7 * hash(vec2(cell, key + 2.))) * cw
+               + .035 * sin(uTime * .7 + w.y * 1.3 + cell * 2.) * clamp(w.y / H, 0., 1.);
+      float hg = H * (.45 + .52 * hash(vec2(cell, key + 3.)));
+      float wd = (.014 + .012 * hash(vec2(cell, key + 4.))) * (1. - .5 * w.y / hg);
+      float a1 = step(.35, hash(vec2(cell, key + 1.))) * step(w.y, hg) * smoothstep(wd, wd * .4, abs(w.x - xc));
+
+      float cw2 = .4;
+      float cell2 = floor(w.x / cw2);
+      float xc2 = (cell2 + .2 + .6 * hash(vec2(cell2, key + 8.))) * cw2;
+      float hg2 = .35 + .6 * hash(vec2(cell2, key + 9.));
+      float k = clamp(w.y / hg2, 0., 1.);
+      float wd2 = .2 * pow(1. - k, .6) + .01;
+      float sw = .05 * sin(uTime * .9 + w.y * 3. + cell2) * k;
+      float a2 = step(.3, hash(vec2(cell2, key + 7.))) * step(w.y, hg2)
+               * smoothstep(wd2, wd2 * .5, abs(w.x - xc2 - sw)) * (.55 + .45 * vnoise(vec2(w.x * 40., w.y * 9.)));
+
+      vec3 c1 = mix(vec3(.22, .36, .10), vec3(.12, .24, .06), hash(vec2(cell, key)));
+      vec3 c2 = mix(vec3(.08, .30, .10), vec3(.16, .36, .08), hash(vec2(cell2, key)));
+      return vec4(a1 >= a2 ? c1 : c2, max(a1, a2));
+    }
+
+    // 从盒子里面射线求交。inset：往里缩多少（用来放几层水草）
+    float boxHit(vec3 o, vec3 d, float inset, out vec2 w, out float id){
+      float hx = XW - inset, hz = ZW - inset;
+      float tx = d.x > 1e-4 ? (hx - o.x) / d.x : (d.x < -1e-4 ? (-hx - o.x) / d.x : 1e9);
+      float tz = d.z > 1e-4 ? (hz - o.z) / d.z : (d.z < -1e-4 ? (-hz - o.z) / d.z : 1e9);
+      if(tx < tz){ w = vec2(o.z + d.z * tx, o.y + d.y * tx); id = d.x > 0. ? 0. : 1.; return tx; }
+      w = vec2(o.x + d.x * tz, o.y + d.y * tz); id = d.z > 0. ? 2. : 3.; return tz;
+    }
+
+    // 池底、石壁、木桩、水草。tmax 之前什么都没碰到就返回 a=0
+    vec4 baseTrace(vec3 o, vec3 d, float tmax){
+      vec2 w; float id;
+      float tF = d.y < -1e-4 ? -o.y / d.y : 1e9;
+      float tW = boxHit(o, d, 0., w, id);
+      float t = min(tF, tW);
+      if(t > tmax) return vec4(0.);
+      vec3 p = o + d * t;
+      vec3 alb; float lt;
+      if(tF < tW){
+        alb = bottom(p.xz * .55) * vec3(1.05, 1., .92) * 1.15; lt = causAt(p.xz);
+      } else {
+        vec2 wc = vec2(w.x + id * 11.3, w.y);
+        alb = wallAlb(wc, id) * 1.1; lt = causAt(wc * .9);
+      }
+      vec3 col = applyFog(alb * lt * lightAt(p.y), t, d.y);
+
+      // 贴着正面石壁立着的刻度木桩：每 1 单位一道浅色粗线，每 .25 一道细刻度
+      vec2 wp; float idp;
+      float tp = boxHit(o, d, .25, wp, idp);
+      if(tp < t && tp < tmax && idp == 2. && abs(wp.x + .9) < .075 && wp.y > 0. && wp.y < H){
+        vec3 wood = vec3(.26, .16, .08) * (.8 + .4 * vnoise(vec2(wp.x * 60., wp.y * 3.)));
+        float band = step(fract(wp.y), .07);
+        float tick = step(fract(wp.y / .25), .06) * step(wp.x + .9, 0.);
+        wood = mix(wood, vec3(.85, .8, .55), max(band, tick * .8));
+        col = applyFog(wood * causAt(wp * 1.3) * lightAt(wp.y), tp, d.y);
+        t = tp;
+      }
+      // 水草两层（先远后近）
+      for(int i = 0; i < 2; i++){
+        float inset = i == 0 ? .6 : 1.4;
+        vec2 w2; float id2;
+        float t2 = boxHit(o, d, inset, w2, id2);
+        if(t2 < t && t2 < tmax && w2.y > 0. && w2.y < H){
+          vec4 pl = plantsAt(vec2(w2.x + id2 * 11.3, w2.y), float(i), id2);
+          vec3 pc = applyFog(pl.rgb * lightAt(w2.y) * (.7 + .5 * causAt(w2 * 1.1)), t2, d.y);
+          col = mix(col, pc, pl.a);
+        }
+      }
+      return vec4(col, 1.);
+    }
+
+    vec3 camTrace(vec3 o, vec3 d){
+      float tS = d.y > 1e-4 ? (H - o.y) / d.y : 1e9;
+      vec4 r = baseTrace(o, d, tS);
+      if(r.a > .5) return r.rgb;
+
+      // 射线先碰到水面：从下面看上去
+      vec2 sp2 = o.xz + d.xz * tS;
+      float S = max(uAspect, 1.);
+      vec2 su = (sp2 - o.xz) / (S * 3.) + .5;
+      float hR = texture2D(uSim, su + vec2(uTexel, 0.)).r, hL = texture2D(uSim, su - vec2(uTexel, 0.)).r;
+      float hU = texture2D(uSim, su + vec2(0., uTexel)).r, hD = texture2D(uSim, su - vec2(0., uTexel)).r;
+      vec2 ga; float la; ambient(sp2, uTime, ga, la);
+      vec2 g = vec2(hR - hL, hU - hD) * 13. + ga * 1.6;
+      vec3 n = normalize(vec3(-g.x, 1., -g.y));
+      float cosi = clamp(dot(d, n), 0., 1.);
+      float sint = 1.33 * sqrt(max(0., 1. - cosi * cosi));
+      float win = 1. - smoothstep(.9, 1., sint);                 // 斯涅尔窗
+      vec3 r2 = refract(d, -n, 1.33);
+      if(dot(r2, r2) < .01) r2 = vec3(0., 1., 0.);
+      vec2 q2 = r2.xz / (r2.y + .35) * .9 + vec2(uTime * .004, 0.);
+      vec3 skyc = mix(vec3(.45, .72, .95), vec3(.25, .50, .85), smoothstep(0., 1.2, length(r2.xz)));
+      skyc = mix(skyc, vec3(1.), smoothstep(.5, .8, fbm(q2 * 1.4 + vec2(uTime * .01, 0.))) * .6);
+      float tc = smoothstep(.5, .62, fbm(q2 * 2.4 + 9.) + length(r2.xz) * .6 - .42);
+      skyc = mix(skyc, mix(vec3(.03, .10, .04), vec3(.16, .34, .10), fbm(q2 * 9.)) * 1.6, tc);
+      skyc *= 1.05;
+      vec3 rd = reflect(d, n); rd.y = min(rd.y, -.03);
+      vec3 mir = baseTrace(vec3(sp2.x, H - .001, sp2.y), normalize(rd), 1e9).rgb * 1.1 + vec3(.04, .1, .1);
+      vec3 surf = mix(mir, skyc, win);
+      vec3 Tr = exp(-ABS * min(tS, 6.) * .7);
+      return surf * Tr + fogAt(d.y) * (1. - Tr);
     }
 
     void main(){
@@ -250,43 +377,13 @@ const underMat = new THREE.ShaderMaterial({
       float cy = cos(uYaw), sy = sin(uYaw);
       d = vec3(d.x * cy + d.z * sy, d.y, -d.x * sy + d.z * cy);
 
-      vec3 cam = vec3(0., H - uDepth + .006 * sin(uTime * .7), uTime * .04);
-      vec3 col;
-      if(d.y < -.001){
-        col = floorCol(cam, d);
-      } else {
-        float ts = (H - cam.y) / max(d.y, .001);
-        vec2 sp2 = cam.xz + d.xz * ts;
-        // 水面法线：模拟的涟漪 + 背景波，从下面看上去
-        float S = max(uAspect, 1.);
-        vec2 su = (sp2 - cam.xz) / (S * 3.) + .5;
-        float h  = texture2D(uSim, su).r;
-        float hR = texture2D(uSim, su + vec2(uTexel, 0.)).r, hL = texture2D(uSim, su - vec2(uTexel, 0.)).r;
-        float hU = texture2D(uSim, su + vec2(0., uTexel)).r, hD = texture2D(uSim, su - vec2(0., uTexel)).r;
-        vec2 ga; float la; ambient(sp2, uTime, ga, la);
-        vec2 g = vec2(hR - hL, hU - hD) * 13. + ga * 1.6;
-        vec3 n = normalize(vec3(-g.x, 1., -g.y));
-        float cosi = clamp(dot(d, n), 0., 1.);
-        float sint = 1.33 * sqrt(max(0., 1. - cosi * cosi));
-        // 斯涅尔窗：窗内透出明亮的天，窗外是全反射的银镜
-        float win = 1. - smoothstep(.9, 1., sint);
-        vec3 r2 = refract(d, -n, 1.33);
-        if(dot(r2, r2) < .01) r2 = vec3(0., 1., 0.);
-        vec2 q2 = r2.xz / (r2.y + .35) * .9 + vec2(uTime * .004, 0.);
-        vec3 skyc = mix(vec3(.45, .72, .95), vec3(.25, .50, .85), smoothstep(0., 1.2, length(r2.xz)));
-        skyc = mix(skyc, vec3(1.), smoothstep(.5, .8, fbm(q2 * 1.4 + vec2(uTime * .01, 0.))) * .6);
-        float tc = smoothstep(.5, .62, fbm(q2 * 2.4 + 9.) + length(r2.xz) * .6 - .42);   // 窗边的树冠
-        skyc = mix(skyc, mix(vec3(.03, .10, .04), vec3(.16, .34, .10), fbm(q2 * 9.)) * 1.6, tc);
-        skyc *= 1.05;        vec3 rd = reflect(d, n); rd.y = min(rd.y, -.03);
-        vec3 mir = floorCol(vec3(sp2.x, H, sp2.y), normalize(rd)) * 1.1 + vec3(.04, .1, .1);
-        vec3 surf = mix(mir, skyc, win);
-        vec3 Tr = exp(-ABS * min(ts, 6.) * .7);
-        col = surf * Tr + fogAt(d.y) * (1. - Tr);
-      }
+      vec3 cam = vec3(.1 * sin(uTime * .13), H - uDepth + .006 * sin(uTime * .7), .1 * sin(uTime * .11 + 1.));
+      vec3 col = camTrace(cam, d);
+
       // 日光柱
       float ang = atan(d.x, d.z);
       float shaft = smoothstep(.4, .9, vnoise(vec2(ang * 6. + uTime * .08, uTime * .05 + d.y * 2.)));
-      col += vec3(.55, .8, .6) * shaft * .22 * smoothstep(-.1, .5, d.y) * (1. - smoothstep(.55, .9, d.y)) * exp(-uDepth * .8);
+      col += vec3(.55, .8, .6) * shaft * .16 * smoothstep(-.1, .5, d.y) * (1. - smoothstep(.55, .9, d.y)) * exp(-uDepth * .8);
       // 悬浮颗粒
       float parts = 0.;
       for(int l = 0; l < 3; l++){
@@ -298,7 +395,7 @@ const underMat = new THREE.ShaderMaterial({
         float dist = length(f - hash2(i + fl * 3.3));
         parts += on * smoothstep(.15 - .04 * fl, 0., dist) * (.5 + .5 * sin(uTime * 1.5 + hash(i) * 6.28)) * (.9 - .2 * fl);
       }
-      col += vec3(.8, .95, .8) * parts * .28;
+      col += vec3(.8, .95, .8) * parts * .25;
 
       col *= 1. - .3 * dot(s, s);
       col = pow(clamp(col, 0., 1.), vec3(1. / 2.2));
@@ -358,7 +455,7 @@ let down = false, last = null;
 const D0 = .1, DMAX = 2.0, DIVE0 = .3;      // D0：穿过水面；DIVE0：双击后停在的浅处，平视水面             // D0：穿过水面的深度；DMAX：最深（离池底 .25）
 let depth = 0, depthTarget = 0, yaw = 0, pitchOff = 0, looking = false, moved = 0;
 const view = { yaw: 0, pitch: 0 };
-const pitchBase = -.05;                 // 入水后一直平视，不转镜头，不然会晕
+let tilt = 0;                           // 0 = 俯视池底，1 = 平视；慢慢转，不急
 const hint = document.getElementById('hint');
 let hintTimer;
 function setHint(s){ hint.textContent = s; hint.style.opacity = 1; clearTimeout(hintTimer); hintTimer = setTimeout(() => hint.style.opacity = 0, 5000); }
@@ -462,6 +559,7 @@ function frame(){
   depth += Math.sign(delta) * Math.min(Math.abs(delta) * 1.5, .1) * dt;
   if(Math.abs(depthTarget - depth) < 1e-4) depth = depthTarget;
   const time = clock.getElapsedTime();
+  tilt = Math.max(0, Math.min(1, tilt + (depthTarget > .05 ? 1 : -1) * dt / 4.5));
   if(depth < D0){
     quad.material = dispMat;
     dispMat.uniforms.uSim.value = rtA.texture;
@@ -473,7 +571,8 @@ function frame(){
     const u = underMat.uniforms;
     u.uSim.value = rtA.texture;
     u.uTime.value = time; u.uYaw.value = yaw; u.uDepth.value = depth;
-    u.uPitch.value = Math.max(-1.45, Math.min(1.5, pitchBase + pitchOff));
+    const te = tilt * tilt * (3 - 2 * tilt);
+    u.uPitch.value = Math.max(-1.45, Math.min(1.5, -1.45 + 1.4 * te + pitchOff * te));
     view.yaw = yaw; view.pitch = u.uPitch.value;
     u.uFog.value = 1 - k;
   }  if(under){
@@ -489,7 +588,7 @@ function frame(){
 // 调试：?depth=1.1&pitch=0.8&click=400,300 直接进入指定状态（不影响正常使用）
 {
   const q = new URLSearchParams(location.search);
-  if(q.has('depth')){ depth = depthTarget = +q.get('depth'); }
+  if(q.has('depth')){ depth = depthTarget = +q.get('depth'); tilt = 1; }
   if(q.has('pitch')) pitchOff = +q.get('pitch') + .05;
   if(q.has('yaw')) yaw = +q.get('yaw');
   if(q.has('click')){ const [cx, cy] = q.get('click').split(',').map(Number); setTimeout(() => underClick(cx, cy), 800); }
@@ -498,6 +597,8 @@ frame();
 </script>
 </body>
 </html>
+
+
 
 
 
