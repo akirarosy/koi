@@ -305,6 +305,45 @@ const underMat = new THREE.ShaderMaterial({
       gl_FragColor = vec4(mix(col, FOGG, uFog), 1.);
     }`
 });
+/* ---------- 水下屏幕涟漪：点哪儿哪儿荡开（不讲科学，只讲手感） ---------- */
+let rtC = new THREE.WebGLRenderTarget(N, N, rtOpts), rtD = new THREE.WebGLRenderTarget(N, N, rtOpts);
+const queue2 = [];
+function stepScreenSim(){
+  for(let step = 0; step < 2; step++){
+    for(let i = 0; i < MAXD; i++){
+      const d = dropUniform[i];
+      const q = step === 0 ? queue2.shift() : null;
+      if(q) d.set(q[0], q[1], q[2], q[3]); else d.z = 0;
+    }
+    quad.material = simMat;
+    simMat.uniforms.uState.value = rtC.texture;
+    renderer.setRenderTarget(rtD);
+    renderer.render(scene, cam);
+    [rtC, rtD] = [rtD, rtC];
+  }
+}
+const rtScene = new THREE.WebGLRenderTarget(4, 4, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+const postMat = new THREE.ShaderMaterial({
+  uniforms: { uScene: { value: null }, uSim: { value: null }, uTexel: { value: 1 / N }, uAspect: { value: 1 } },
+  vertexShader: vert,
+  fragmentShader: `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D uScene, uSim; uniform float uTexel, uAspect;
+    void main(){
+      vec2 p = (vUv - .5) * vec2(uAspect, 1.);
+      float S = max(uAspect, 1.);
+      vec2 su = p / S + .5;
+      float hR = texture2D(uSim, su + vec2(uTexel, 0.)).r, hL = texture2D(uSim, su - vec2(uTexel, 0.)).r;
+      float hU = texture2D(uSim, su + vec2(0., uTexel)).r, hD = texture2D(uSim, su - vec2(0., uTexel)).r;
+      vec2 g = vec2(hR - hL, hU - hD);
+      vec3 col = texture2D(uScene, vUv + g * .22).rgb;      // 画面被涟漪折射着晃
+      col *= 1. + (g.y - g.x) * 2.2;                         // 迎光面亮、背光面暗
+      vec3 n = normalize(vec3(-g * 9., 1.));
+      col += vec3(.9, 1., .95) * pow(max(dot(n, normalize(vec3(.4, .5, .78))), 0.), 70.) * .35;
+      gl_FragColor = vec4(col, 1.);
+    }`
+});
 /* ---------- 交互 ---------- */
 const queue = [];
 const pending = [];
@@ -341,9 +380,14 @@ addEventListener('pointerdown', e => {
   addDrop(x, y, .6, .03);
 });
 addEventListener('pointerup', e => {
-  if(looking && moved < 6 && depth >= D0) addSurfaceDrop(e.clientX, e.clientY);   // 水下点一下：水面荡开涟漪
+  if(looking && moved < 6 && depth >= D0) underClick(e.clientX, e.clientY);   // 水下点一下：点哪儿哪儿荡开涟漪
   down = false; looking = false;
 });
+function underClick(cx, cy){
+  const [u, v] = toSim(cx, cy);
+  queue2.push([u, v, .6, .03]);          // 画面上的涟漪
+  addSurfaceDrop(cx, cy);                // 同时，头顶水面也荡开一圈
+}
 // 水下点击：沿视线射到水面，换算成模拟纹理坐标（和 underMat 里的光线保持一致）
 function addSurfaceDrop(cx, cy){
   const asp = innerWidth / innerHeight, S = Math.max(asp, 1);
@@ -388,7 +432,9 @@ rain();
 /* ---------- 循环 ---------- */
 function resize(){
   renderer.setSize(innerWidth, innerHeight);
-  dispMat.uniforms.uAspect.value = underMat.uniforms.uAspect.value = innerWidth / innerHeight;
+  dispMat.uniforms.uAspect.value = underMat.uniforms.uAspect.value = postMat.uniforms.uAspect.value = innerWidth / innerHeight;
+  const sz = renderer.getDrawingBufferSize(new THREE.Vector2());
+  rtScene.setSize(sz.x, sz.y);
 }
 addEventListener('resize', resize); resize();
 
@@ -407,7 +453,9 @@ function frame(){
     renderer.render(scene, cam);
     [rtA, rtB] = [rtB, rtA];
   }
+  stepScreenSim();
   renderer.setRenderTarget(null);
+  let under = false;
   const now = performance.now(), dt = Math.min((now - (frame.t || now)) / 1000, .1); frame.t = now;
   const delta = depthTarget - depth;
   const prev = depth;
@@ -427,14 +475,22 @@ function frame(){
     dispMat.uniforms.uDive.value = depth / D0;
   } else {
     const k = Math.min(1, (depth - D0) / .3), ek = k * k * (3 - 2 * k);
-    quad.material = underMat;
+    quad.material = underMat; under = true;
     const u = underMat.uniforms;
     u.uSim.value = rtA.texture;
     u.uTime.value = time; u.uYaw.value = yaw; u.uDepth.value = depth;
     u.uPitch.value = Math.max(-1.45, Math.min(1.5, pitchBase + pitchOff));
     view.yaw = yaw; view.pitch = u.uPitch.value;
     u.uFog.value = 1 - k;
-  }  renderer.render(scene, cam);
+  }  if(under){
+    renderer.setRenderTarget(rtScene);
+    renderer.render(scene, cam);
+    quad.material = postMat;
+    postMat.uniforms.uScene.value = rtScene.texture;
+    postMat.uniforms.uSim.value = rtC.texture;
+    renderer.setRenderTarget(null);
+  }
+  renderer.render(scene, cam);
 }
 // 调试：?depth=1.1&pitch=0.8&click=400,300 直接进入指定状态（不影响正常使用）
 {
@@ -442,12 +498,13 @@ function frame(){
   if(q.has('depth')){ depth = depthTarget = +q.get('depth'); pitchBase = -.15; }
   if(q.has('pitch')) pitchOff = +q.get('pitch') + .15;
   if(q.has('yaw')) yaw = +q.get('yaw');
-  if(q.has('click')){ const [cx, cy] = q.get('click').split(',').map(Number); setTimeout(() => addSurfaceDrop(cx, cy), 800); }
+  if(q.has('click')){ const [cx, cy] = q.get('click').split(',').map(Number); setTimeout(() => underClick(cx, cy), 800); }
 }
 frame();
 </script>
 </body>
 </html>
+
 
 
 
