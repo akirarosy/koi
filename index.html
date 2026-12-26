@@ -732,9 +732,9 @@ const dispMat = new THREE.ShaderMaterial({
   uniforms: {
     uSim: { value: null }, uTexel: { value: 1 / N },
     uTime: { value: 0 }, uAspect: { value: 1 }, uH: { value: 1 }, uWind: { value: .07 }, uSwayK: { value: 1 }, uRain: { value: 0 }, uNight: { value: 0 }, uPads: { value: padU }, uLilies: { value: lilyU }, uAnch: { value: stemAnch }, uLily: { value: rtL.texture }, uLilyR: { value: rtLR.texture }, uGrass: { value: rtG.texture }, uRock: { value: rtR.texture }, uFish: { value: rtF.texture }, uAirF: { value: rtJ.texture }, uRocks: { value: rockU }, uPearl: { value: Array.from({ length: 16 }, () => new THREE.Vector3()) }, uFloat: { value: floatU }, uEnvDim: { value: .13 },
-    uBgDay: { value: loadBg('img/day.webp') }, uBgNight: { value: loadBg('img/night.webp') },
+    uBgDay: { value: loadBg('day.webp') }, uBgNight: { value: loadBg('night.webp') },
     uImgAspect: { value: 1672 / 941 },
-    uSand: { value: loadTile('img/sand.webp') }, uPeb: { value: loadTile('img/pebbles.webp') }
+    uSand: { value: loadTile('sand.webp') }, uPeb: { value: loadTile('pebbles.webp') }
   },
   vertexShader: vert,
   fragmentShader: `
