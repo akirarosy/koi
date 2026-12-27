@@ -2,6 +2,7 @@
 <html lang="zh">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>池塘 · 自己搭的锦鲤</title>
 <style>
   html,body{margin:0;height:100%;overflow:hidden;background:#000}
@@ -15,6 +16,11 @@
   #feed.on{background:#ffffffcc;color:#402a30}
   #feed:disabled{opacity:.3;cursor:default}
   body.feeding canvas{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28'%3E%3Cg fill='%23a8683c' stroke='%23fff' stroke-width='1'%3E%3Ccircle cx='14' cy='14' r='3.4'/%3E%3Ccircle cx='7' cy='9' r='2.6'/%3E%3Ccircle cx='21' cy='8' r='2.6'/%3E%3Ccircle cx='9' cy='20' r='2.6'/%3E%3Ccircle cx='20' cy='20' r='2.6'/%3E%3C/g%3E%3C/svg%3E") 14 14,crosshair}
+  /* 手机：手指拖动是下潜，不是滚网页；长按不弹菜单、不选字 */
+  @media (pointer: coarse){
+    html,body,canvas,button{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+    #hint{width:88vw;text-align:center;letter-spacing:.08em;line-height:1.7}
+  }
 </style>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -33,12 +39,25 @@
 import * as THREE from 'three';
 
 const renderer = new THREE.WebGLRenderer({ antialias: false });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+// 手机和平板的内存小得多：总共只画一百万像素左右，抗锯齿也减半，不然页面会被系统直接关掉。电脑不受影响
+const MOBILE = matchMedia('(pointer: coarse)').matches;
+let lite = 0;                                                    // 上次刚打开就被系统关掉了的话，这次自动换更轻的一档（0 正常 1 轻 2 最轻）
+if(MOBILE) try {
+  lite = +localStorage.koiLite || 0;
+  if(localStorage.koiBoot) lite = Math.min(lite + 1, 2);
+  localStorage.koiLite = lite; localStorage.koiBoot = 1;
+  const fine = () => { try { localStorage.removeItem('koiBoot'); } catch(e){} };
+  addEventListener('pagehide', fine); setTimeout(fine, 12000);
+} catch(e){}
+const MSAA = MOBILE ? (lite ? 0 : 2) : 4, MAXPX = [95e4, 6e5, 35e4][lite];
+let mobQ = 1;                                                    // 手机上跟不上时再一档一档往下降（见 frame）
+const pixelRatio = () => MOBILE ? Math.max(.6, Math.min(devicePixelRatio, 2, Math.sqrt(MAXPX / (innerWidth * innerHeight))) * mobQ) : Math.min(devicePixelRatio, 2);
+renderer.setPixelRatio(pixelRatio());
 document.body.appendChild(renderer.domElement);
 
 /* ---------- 高度场：两张浮点纹理乒乓 ---------- */
 const N = 512;
-const floatLinear = renderer.extensions.has('OES_texture_float_linear');
+const floatLinear = renderer.extensions.has('OES_texture_float_linear') && renderer.extensions.has('EXT_color_buffer_float');
 const rtOpts = {
   type: floatLinear ? THREE.FloatType : THREE.HalfFloatType,
   format: THREE.RGBAFormat,
@@ -196,9 +215,9 @@ const lilyU = LILY0.map(p => new THREE.Vector4(...p));
 // 景石：x, z(往前多远), 大小, 种子 —— 大小不一，摆成不对称的三角，左边睡莲下面再藏一块小的
 const ROCKS = [[1.30, 3.05, .50, 1.3], [2.18, 3.48, .33, 2.7], [0.70, 2.70, .19, 4.1], [-2.55, 3.40, .23, 5.9]];
 const rockU = ROCKS.map(p => new THREE.Vector4(p[0], p[1], p[2] * 1.05, p[2] * .85));
-const rtR = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
-const rtF = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
-const rtJ = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });   // 跳出水面的鱼
+const rtR = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: MSAA, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+const rtF = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: MSAA, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+const rtJ = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: MSAA, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });   // 跳出水面的鱼
 const stemAnch = [...PADS0, ...LILY0].map(p => new THREE.Vector2(p[0], p[1]));   // 茎扎在池底的位置，不跟着叶子漂
 function updateLilies(t){
   PADS0.forEach((p, i) => padU[i].set(p[0] + .025 * Math.sin(t * .21 + i * 1.7), p[1] + .018 * Math.sin(t * .17 + i * 2.3), p[2], p[3] + .06 * Math.sin(t * .11 + i)));
@@ -217,7 +236,7 @@ function setLilyProj(aspect){
         0, 0, -1, 0);
   lilyCam.projectionMatrixInverse.copy(P).invert();
 }
-const lilyRTopts = { type: THREE.HalfFloatType, samples: 4, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter };
+const lilyRTopts = { type: THREE.HalfFloatType, samples: MSAA, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter };
 const rtL = new THREE.WebGLRenderTarget(4, 4, lilyRTopts), rtLR = new THREE.WebGLRenderTarget(4, 4, lilyRTopts);
 const lilyShared = {
   uNight: { value: 0 }, uMirror: { value: 1 }, uCam: { value: new THREE.Vector3(0, 1, 0) }, uTime: { value: 0 }
@@ -2911,7 +2930,7 @@ function keyed(K, t){
   const h = K[i + 1][0] - K[i][0], u = (t - K[i][0]) / h, u2 = u * u, u3 = u2 * u;
   return K[i][1] * (2 * u3 - 3 * u2 + 1) + K[i + 1][1] * (3 * u2 - 2 * u3) + tg(i) * h * (u3 - 2 * u2 + u) + tg(i + 1) * h * (u3 - u2);
 }
-const JA = .30, JB = .20, JVX = .74, JVY = 3.25;                 // 蜷身多久、冲刺多久、出水时的速度
+const JA = .30, JB = .20, J_VX = .74, JVY = 3.25;                 // 蜷身多久、冲刺多久、出水时的速度
 // 时间：.5 离开水面，1.2 最高点，1.9 落水
 const J_AMP  = [[0, 0], [.30, .20], [.50, .80], [.80, .76], [1.20, .98], [1.60, .70], [1.92, .20], [2.30, .32], [2.95, 0]];          // 甩尾有多猛
 const J_FREQ = [[0, 2.5], [.30, 4.4], [.70, 4.2], [1.05, 2.5], [1.70, 2.3], [2.10, 2.6], [2.95, 1.6]];                                 // 一秒甩几下
@@ -2920,7 +2939,7 @@ const J_ROLL = [[0, 0], [.28, .22], [.55, -.35], [1.06, 1.65], [1.48, .75], [1.8
 const JLAG_P = .24, JLAG_Y = .17, JLAG_R = .26;                  // 从头到尾慢多少秒：俯仰 / 甩尾 / 翻身
 let JP = null;                                                   // 这一跳的整条路线，起跳时先算好
 function planJump(x, y, vx0, pitch0){
-  const H = 1 / 240, J = { H, x: [], y: [], a: [], ph: [], end: 0 }, up = Math.atan2(JVY / 1.7, JVX), ss = THREE.MathUtils.smoothstep;
+  const JVX = J_VX * jumpK(), H = 1 / 240, J = { H, x: [], y: [], a: [], ph: [], end: 0 }, up = Math.atan2(JVY / 1.7, JVX), ss = THREE.MathUtils.smoothstep;
   let vx = vx0, vy = 0, ph = 0, te = 0, a = pitch0;
   for(let t = 0; te < .45; t += H){
     if(t < JA){ vx = vx0 * (1 - .5 * t / JA); vy = -.40 * Math.sin(Math.PI * t / JA); }
@@ -2979,7 +2998,7 @@ const fishes = FISH.map(([len, dep, seed, spd, vr, pat], k) => {
   outer.add(holder); fishScene.add(outer);
   return { holder, outer, U, len, dep, seed, spd, dir: k % 2 ? -1 : 1, phase: k * 1.37, heading: 0, pitch: 0, bend: 0, roll: 0, u: seed, y: -dep, red: vr === 7 };
 });
-window.__koi = { get wet(){ return wetLive; }, JW, spW, spV, get frame(){ return frame; }, get dispMat(){ return dispMat; }, get pearlRoot(){ return pearlRoot; }, fishes, fishScene, rtF, renderer, get SHOW(){ return SHOW; }, startChase, endChase, turtle, FLOATS, get FOOD(){ return FOOD; }, feed: (x, y) => feed(x, y), setDive: v => { dive = diveTarget = v; } };
+window.__koi = { get mob(){ return { MOBILE, MSAA, lite, mobQ, pr: renderer.getPixelRatio() }; }, get dive(){ return dive; }, get wet(){ return wetLive; }, JW, spW, spV, get frame(){ return frame; }, get dispMat(){ return dispMat; }, get pearlRoot(){ return pearlRoot; }, fishes, fishScene, rtF, renderer, get SHOW(){ return SHOW; }, startChase, endChase, turtle, FLOATS, get FOOD(){ return FOOD; }, feed: (x, y) => feed(x, y), setDive: v => { dive = diveTarget = v; } };
 function fishPath(f, u){
   const x = 1.95 * Math.cos(u) + .22 * Math.sin(u * 2.3 + f.seed * 1.7);
   const z = 2.55 + .45 * Math.sin(f.seed * 1.3) + .28 * Math.sin(u) + .10 * Math.cos(u * 2.1 + f.seed);   // 池子中间，横着来回
@@ -2992,6 +3011,7 @@ function fishPath(f, u){
 // 右键按住：红鲤跟着鼠标游；松开就回自己的路线
 const SHOW = { st: 'normal', deep: false, t: 0, from: null, x: 0, y: 0, z: 0, dip: .45, p: [0, 0, 0], v: [0, 0, 0], mouse: null, jt: -1, jw: false, dir: 1, xs: 0, h0: 0 };      // jt：起跳后过了多久，-1 没在跳
 const JUMP_Y0 = -.22;
+const tall = () => innerWidth / innerHeight < 1.1, jumpZ = () => tall() ? 2.7 : 2.05, jumpK = () => tall() ? THREE.MathUtils.clamp(innerWidth / innerHeight * .45 * 2.7 / 1.5, .28, 1) : 1;   // 竖屏很窄：站远一点跳、横着少跳一点，不然就跳出屏幕了
 // 鼠标在屏幕上的点 -> 红鲤要去的池子里的位置
 function mouseTarget(cx, cy){
   const h = camH(dive), sy = 1 - cy / innerHeight, asp = innerWidth / innerHeight;
@@ -3023,7 +3043,7 @@ function redShow(f, dt, P){
   const hc = camH(dive);
   if(dive > .85) SHOW.deep = true;
   if(SHOW.st === 'normal'){
-    if(SHOW.deep && diveTarget < dive - .015){ SHOW.st = 'follow'; SHOW.t = 0; SHOW.from = P.slice(); SHOW.dir = P[0] <= 0 ? 1 : -1; SHOW.x = THREE.MathUtils.clamp(P[0] * SHOW.dir, -.95, 0); }   // 从哪边来，就顺着往哪边跳
+    if(SHOW.deep && diveTarget < dive - .015){ SHOW.st = 'follow'; SHOW.t = 0; SHOW.from = P.slice(); SHOW.dir = P[0] <= 0 ? 1 : -1; SHOW.x = THREE.MathUtils.clamp(P[0] * SHOW.dir, -.95 * jumpK(), 0); }   // 从哪边来，就顺着往哪边跳
     else return P;
   }
   SHOW.t += dt;
@@ -3037,8 +3057,8 @@ function redShow(f, dt, P){
   }
   if(SHOW.st === 'follow'){
     // 在你眼前斜斜地往上游，比你稍微低一点
-    SHOW.x += dt * .30 * THREE.MathUtils.clamp((.15 - SHOW.x) / .4, 0, 1);
-    const tgt = [SHOW.x * SHOW.dir, Math.min(hc - .14, JUMP_Y0), 2.05];
+    SHOW.x += dt * .30 * jumpK() * THREE.MathUtils.clamp((.15 - SHOW.x) / .4, 0, 1);
+    const tgt = [SHOW.x * SHOW.dir, Math.min(hc - .14, JUMP_Y0), jumpZ()];
     const k = THREE.MathUtils.smoothstep(SHOW.t, 0, 1.4);
     const out = [0, 1, 2].map(i => SHOW.from[i] + (tgt[i] - SHOW.from[i]) * k);
     if(hc > .10 && SHOW.t > 1.6){ SHOW.st = 'jump'; SHOW.t = 0; SHOW.z = out[2]; JW.nose = JW.tail = JW.tIn = 0; SHOW.jt = 0; SHOW.jw = false; SHOW.xs = out[0]; SHOW.h0 = f.heading; JP = planJump(0, out[1], THREE.MathUtils.clamp((out[0] - f.px) * SHOW.dir / Math.max(dt, .005), 0, .6), f.pitch); }
@@ -3784,25 +3804,32 @@ let hintT = setTimeout(() => hint.style.opacity = 0, 7000);
 function say(msg){ hint.textContent = msg; hint.style.transition = 'opacity .3s'; hint.style.opacity = 1; clearTimeout(hintT); hintT = setTimeout(() => { hint.style.transition = ''; hint.style.opacity = 0; }, 3200); }
 addEventListener('wheel', e => { e.preventDefault(); setDive(diveTarget + e.deltaY * .0005); }, { passive: false });
 
-let down = false, last = null, moved = 0;
+let down = false, last = null, moved = 0, holdT = 0, holding = false;      // holding：手指长按中，红鲤跟着走（等于鼠标右键）
+if(MOBILE) hint.textContent = '按住往下拖，慢慢入水 · 点一下荡涟漪 · 长按，红鲤跟着你游';
 addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('pointerdown', e => {
+  if(!e.isPrimary) return;
   SHOW.mouse = [e.clientX, e.clientY];
   if(e.button === 2){ startChase(); return; }                // 右键按住：红鲤跟着鼠标游
   down = true; moved = 0; last = [e.clientX, e.clientY];
+  if(e.pointerType === 'touch'){ clearTimeout(holdT); holdT = setTimeout(() => { if(down && moved < 12){ holding = true; startChase(); } }, 420); }
 });
-addEventListener('pointermove', e => { SHOW.mouse = [e.clientX, e.clientY]; });
+addEventListener('pointermove', e => { if(e.isPrimary) SHOW.mouse = [e.clientX, e.clientY]; });
 addEventListener('pointermove', e => {
-  if(!down) return;
+  if(!down || !e.isPrimary) return;
   const dy = e.clientY - last[1];
   moved += Math.abs(e.clientX - last[0]) + Math.abs(dy);
   last = [e.clientX, e.clientY];
-  if(moved > 6) setDive(diveTarget + dy / innerHeight * .9);         // 往下拖 = 往下沉
+  if(!holding && moved > (e.pointerType === 'touch' ? 12 : 6)) setDive(diveTarget + dy / innerHeight * .9);         // 往下拖 = 往下沉
 });
 addEventListener('pointerup', e => {
+  if(!e.isPrimary) return;
   if(e.button === 2){ endChase(); return; }
-  if(down && moved < 6) click(e.clientX, e.clientY); down = false;
+  clearTimeout(holdT);
+  if(holding) endChase(); else if(down && moved < (e.pointerType === 'touch' ? 12 : 6)) click(e.clientX, e.clientY);
+  down = holding = false;
 });
+addEventListener('pointercancel', () => { clearTimeout(holdT); if(holding) endChase(); down = holding = false; });
 addEventListener('blur', endChase);
 
 let nightTarget = 0, night = 0;
@@ -3835,7 +3862,7 @@ dreamBtn.addEventListener('pointerup', e => e.stopPropagation());
 let feeding = false;
 const feedBtn = document.getElementById('feed');
 function setFeeding(on){ feeding = on && !weirdTarget; feedBtn.classList.toggle('on', feeding); document.body.classList.toggle('feeding', feeding); feedBtn.disabled = !!weirdTarget; }
-function toggleFeed(){ setFeeding(!feeding); if(feeding) say('点水面撒鱼食 · 再按一次“喂”收起来'); }
+function toggleFeed(){ setFeeding(!feeding); if(feeding) say(MOBILE ? '点水面撒鱼食 · 再点一次“喂”收起来' : '点水面撒鱼食 · 再按一次“喂”收起来'); }
 feedBtn.addEventListener('click', toggleFeed);
 feedBtn.addEventListener('pointerdown', e => e.stopPropagation());
 feedBtn.addEventListener('pointerup', e => e.stopPropagation());
@@ -3879,6 +3906,7 @@ rain();
 
 /* ---------- 循环 ---------- */
 function resize(){
+  if(MOBILE) renderer.setPixelRatio(pixelRatio());
   renderer.setSize(innerWidth, innerHeight);
   dispMat.uniforms.uAspect.value = postMat.uniforms.uAspect.value = petalMat.uniforms.uAspect.value = innerWidth / innerHeight;
   const sz = renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -3913,6 +3941,10 @@ function frame(){
   }
   stepScreenSim();
   const now = performance.now(), dt = Math.min((now - (frame.t || now)) / 1000, .1); frame.t = now;
+  if(MOBILE && !frame.manual && mobQ > .6 && dt > 0 && dt < .1){          // 手机：连着一阵子都不到 26 帧，就把清晰度降一档
+    frame.n = (frame.n || 0) + 1; if(frame.n > 60) frame.s = (frame.s || 0) + dt;      // 开头一秒还在预热，不算
+    if(frame.n === 120){ if(frame.s / 60 > .038){ mobQ *= .82; resize(); } frame.n = 40; frame.s = 0; }
+  }
   dive += (diveTarget - dive) * (1 - Math.exp(-dt * 2.5));          // 慢慢跟上，不会一顿一顿
   night += (nightTarget - night) * (1 - Math.exp(-dt * 1.6));
   const u = dispMat.uniforms;
